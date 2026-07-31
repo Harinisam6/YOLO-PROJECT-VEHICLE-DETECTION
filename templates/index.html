@@ -1,0 +1,891 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vehicle Detection — YOLOv8 Dashboard</title>
+  <meta name="description" content="Real-time vehicle detection, classification and speed estimation using YOLOv8." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=Outfit:wght@400;600;700;900&display=swap" rel="stylesheet" />
+
+  <style>
+    /* ══════════════════════════════════════════
+       DESIGN TOKENS
+    ══════════════════════════════════════════ */
+    :root {
+      --bg:            #060b18;
+      --surface:       rgba(15, 23, 42, 0.55);
+      --surface-solid: #0f172a;
+      --border:        rgba(255,255,255,0.07);
+      --border-glow:   rgba(6,182,212,0.35);
+
+      --cyan:   #06b6d4;
+      --purple: #a855f7;
+      --green:  #22c55e;
+      --red:    #ef4444;
+      --orange: #f97316;
+      --yellow: #eab308;
+
+      --text-primary:   #f1f5f9;
+      --text-secondary: #94a3b8;
+      --text-muted:     #475569;
+
+      /* per-class accent colours (matching OpenCV BGR → CSS) */
+      --c-bicycle:    #ff00ff;
+      --c-car:        #00ff00;
+      --c-motorcycle: #00ffff;
+      --c-bus:        #ff4444;
+      --c-truck:      #ff9500;
+
+      --radius-lg: 20px;
+      --radius-md: 14px;
+      --radius-sm: 10px;
+    }
+
+    /* ══════════════════════════════════════════
+       RESET & BASE
+    ══════════════════════════════════════════ */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      font-family: 'Inter', sans-serif;
+      background: var(--bg);
+      color: var(--text-primary);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow-x: hidden;
+    }
+
+    /* ── Animated mesh background ── */
+    body::before {
+      content: '';
+      position: fixed;
+      inset: 0;
+      background:
+        radial-gradient(ellipse 80% 60% at 20% 10%,  rgba(6,182,212,0.08)  0%, transparent 60%),
+        radial-gradient(ellipse 60% 50% at 80% 80%,  rgba(168,85,247,0.07) 0%, transparent 60%),
+        radial-gradient(ellipse 50% 40% at 50% 50%,  rgba(6,182,212,0.03)  0%, transparent 70%);
+      animation: bgPulse 12s ease-in-out infinite alternate;
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    @keyframes bgPulse {
+      0%   { opacity: 0.7; transform: scale(1);    }
+      100% { opacity: 1;   transform: scale(1.05); }
+    }
+
+    /* ══════════════════════════════════════════
+       HEADER
+    ══════════════════════════════════════════ */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 200;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 18px 36px;
+      background: rgba(6,11,24,0.85);
+      backdrop-filter: blur(20px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .logo {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .logo h1 {
+      font-family: 'Outfit', sans-serif;
+      font-weight: 900;
+      font-size: 1.6rem;
+      letter-spacing: -0.5px;
+      background: linear-gradient(135deg, var(--cyan) 0%, var(--purple) 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .logo span {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      letter-spacing: 0.5px;
+    }
+
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .pill {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 14px;
+      border-radius: 50px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      letter-spacing: 0.4px;
+      border: 1px solid;
+    }
+
+    .pill-cyan {
+      background: rgba(6,182,212,0.12);
+      border-color: rgba(6,182,212,0.3);
+      color: var(--cyan);
+    }
+
+    .pill-dot {
+      width: 7px; height: 7px;
+      border-radius: 50%;
+      background: var(--cyan);
+      box-shadow: 0 0 6px var(--cyan);
+      animation: blink 1.4s ease-in-out infinite alternate;
+    }
+
+    .pill-dot.inactive { background: var(--text-muted); box-shadow: none; animation: none; }
+
+    @keyframes blink { from { opacity: 0.3; } to { opacity: 1; } }
+
+    /* ══════════════════════════════════════════
+       MAIN LAYOUT — 3 columns
+    ══════════════════════════════════════════ */
+    main {
+      position: relative;
+      z-index: 1;
+      flex: 1;
+      display: grid;
+      grid-template-columns: 280px 1fr 280px;
+      gap: 24px;
+      max-width: 1500px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 28px 28px;
+    }
+
+    /* ══════════════════════════════════════════
+       GLASS CARD
+    ══════════════════════════════════════════ */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      backdrop-filter: blur(18px);
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      transition: border-color 0.3s;
+    }
+
+    .card:hover { border-color: rgba(255,255,255,0.12); }
+
+    .card-title {
+      font-family: 'Outfit', sans-serif;
+      font-size: 1rem;
+      font-weight: 700;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      letter-spacing: -0.1px;
+    }
+
+    .card-title::before {
+      content: '';
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: var(--cyan);
+      box-shadow: 0 0 8px var(--cyan);
+      flex-shrink: 0;
+    }
+
+    /* ══════════════════════════════════════════
+       LEFT SIDEBAR
+    ══════════════════════════════════════════ */
+    .left-col { display: flex; flex-direction: column; gap: 20px; }
+
+    /* Upload zone */
+    #upload-form { display: contents; }
+    #file-input  { display: none; }
+
+    .upload-zone {
+      border: 2px dashed rgba(255,255,255,0.1);
+      border-radius: var(--radius-md);
+      padding: 28px 16px;
+      text-align: center;
+      cursor: pointer;
+      transition: all 0.3s;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      background: rgba(255,255,255,0.01);
+    }
+
+    .upload-zone:hover {
+      border-color: var(--cyan);
+      background: rgba(6,182,212,0.04);
+      box-shadow: 0 0 24px rgba(6,182,212,0.06);
+    }
+
+    .upload-icon { font-size: 2rem; }
+
+    .upload-zone p { font-size: 0.8rem; color: var(--text-secondary); line-height: 1.5; }
+    .upload-zone .hl { color: var(--text-primary); font-weight: 600; }
+
+    /* Class legend */
+    .legend { display: flex; flex-direction: column; gap: 10px; }
+
+    .legend-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: rgba(255,255,255,0.02);
+      border: 1px solid rgba(255,255,255,0.04);
+      border-radius: var(--radius-sm);
+      padding: 10px 13px;
+      font-size: 0.82rem;
+    }
+
+    .legend-name { display: flex; align-items: center; gap: 9px; font-weight: 500; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+    .legend-id { font-size: 0.72rem; color: var(--text-muted); }
+
+    /* Buttons */
+    .btn-group { display: flex; flex-direction: column; gap: 10px; }
+
+    .btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 9px;
+      padding: 13px 18px;
+      border: none;
+      border-radius: var(--radius-md);
+      font-family: 'Inter', sans-serif;
+      font-weight: 600;
+      font-size: 0.9rem;
+      cursor: pointer;
+      transition: all 0.25s;
+      text-decoration: none;
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, #0891b2, #06b6d4);
+      color: #fff;
+      box-shadow: 0 4px 18px rgba(6,182,212,0.3);
+    }
+    .btn-primary:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 6px 24px rgba(6,182,212,0.45);
+      filter: brightness(1.1);
+    }
+
+    .btn-stop {
+      background: linear-gradient(135deg, #dc2626, #ef4444);
+      color: #fff;
+      box-shadow: 0 4px 18px rgba(239,68,68,0.3);
+    }
+    .btn-stop:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 6px 24px rgba(239,68,68,0.45);
+    }
+
+    .btn-ghost {
+      background: rgba(255,255,255,0.04);
+      border: 1px solid rgba(255,255,255,0.08);
+      color: var(--text-secondary);
+    }
+    .btn-ghost:hover {
+      background: rgba(255,255,255,0.08);
+      color: var(--text-primary);
+      border-color: rgba(255,255,255,0.15);
+    }
+
+    /* ══════════════════════════════════════════
+       CENTER — VIDEO VIEWER
+    ══════════════════════════════════════════ */
+    .center-col { display: flex; flex-direction: column; gap: 20px; }
+
+    .screen-wrap {
+      background: rgba(6,11,24,0.7);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      position: relative;
+      overflow: hidden;
+      aspect-ratio: 16/9;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 0 60px rgba(0,0,0,0.5), inset 0 0 40px rgba(0,0,0,0.4);
+      transition: border-color 0.4s;
+    }
+
+    .screen-wrap.streaming {
+      border-color: rgba(6,182,212,0.4);
+      box-shadow: 0 0 40px rgba(6,182,212,0.08), inset 0 0 40px rgba(0,0,0,0.4);
+    }
+
+    #video-stream {
+      width: 100%; height: 100%;
+      object-fit: contain;
+      display: none;
+    }
+
+    .placeholder {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 16px;
+      text-align: center;
+      padding: 40px;
+    }
+
+    .placeholder-icon {
+      font-size: 3.2rem;
+      animation: floatIcon 3s ease-in-out infinite;
+    }
+
+    @keyframes floatIcon {
+      0%, 100% { transform: translateY(0);    }
+      50%       { transform: translateY(-8px); }
+    }
+
+    .placeholder h3 {
+      font-family: 'Outfit', sans-serif;
+      font-size: 1.15rem;
+      font-weight: 700;
+      color: var(--text-secondary);
+    }
+
+    .placeholder p { font-size: 0.82rem; color: var(--text-muted); line-height: 1.55; }
+
+    /* Stream status badge */
+    .stream-badge {
+      position: absolute;
+      top: 16px; left: 16px;
+      display: flex; align-items: center; gap: 8px;
+      background: rgba(6,11,24,0.82);
+      border: 1px solid rgba(255,255,255,0.1);
+      backdrop-filter: blur(10px);
+      border-radius: 50px;
+      padding: 7px 14px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--cyan);
+      opacity: 0;
+      transition: opacity 0.4s;
+    }
+
+    .stream-badge.visible { opacity: 1; }
+
+    /* Info tip bar */
+    .tip-bar {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      background: rgba(6,182,212,0.06);
+      border: 1px solid rgba(6,182,212,0.15);
+      border-radius: var(--radius-md);
+      padding: 14px 18px;
+      font-size: 0.8rem;
+      color: #67e8f9;
+      line-height: 1.5;
+    }
+
+    /* ══════════════════════════════════════════
+       RIGHT SIDEBAR — LIVE STATS
+    ══════════════════════════════════════════ */
+    .right-col { display: flex; flex-direction: column; gap: 20px; }
+
+    .stat-cards { display: flex; flex-direction: column; gap: 12px; }
+
+    .stat-card {
+      border-radius: var(--radius-md);
+      padding: 15px 16px;
+      border: 1px solid;
+      display: grid;
+      grid-template-columns: auto 1fr;
+      align-items: center;
+      gap: 13px;
+      transition: transform 0.2s, box-shadow 0.2s;
+    }
+
+    .stat-card:hover { transform: translateX(3px); }
+
+    .stat-icon {
+      font-size: 1.5rem;
+      width: 44px; height: 44px;
+      display: flex; align-items: center; justify-content: center;
+      border-radius: var(--radius-sm);
+    }
+
+    .stat-info { display: flex; flex-direction: column; gap: 5px; }
+    .stat-name { font-size: 0.78rem; font-weight: 600; letter-spacing: 0.3px; }
+    .stat-values { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+
+    .stat-count {
+      font-family: 'Outfit', sans-serif;
+      font-size: 1.5rem;
+      font-weight: 700;
+      transition: all 0.3s ease;
+    }
+
+    .stat-speed {
+      font-size: 0.78rem;
+      font-weight: 500;
+      color: var(--text-muted);
+      transition: color 0.3s;
+    }
+
+    /* Per-class colour themes */
+    .sc-bicycle    { background: rgba(255,0,255,0.06);   border-color: rgba(255,0,255,0.2);   }
+    .sc-bicycle    .stat-icon { background: rgba(255,0,255,0.12);   }
+    .sc-bicycle    .stat-name, .sc-bicycle .stat-count { color: var(--c-bicycle);    }
+
+    .sc-car        { background: rgba(0,255,0,0.05);     border-color: rgba(0,255,0,0.2);     }
+    .sc-car        .stat-icon { background: rgba(0,255,0,0.10);     }
+    .sc-car        .stat-name, .sc-car .stat-count { color: var(--c-car);        }
+
+    .sc-motorcycle { background: rgba(0,255,255,0.05);   border-color: rgba(0,255,255,0.2);   }
+    .sc-motorcycle .stat-icon { background: rgba(0,255,255,0.10);   }
+    .sc-motorcycle .stat-name, .sc-motorcycle .stat-count { color: var(--c-motorcycle); }
+
+    .sc-bus        { background: rgba(255,68,68,0.06);   border-color: rgba(255,68,68,0.2);   }
+    .sc-bus        .stat-icon { background: rgba(255,68,68,0.12);   }
+    .sc-bus        .stat-name, .sc-bus .stat-count { color: var(--c-bus);        }
+
+    .sc-truck      { background: rgba(255,149,0,0.06);   border-color: rgba(255,149,0,0.2);   }
+    .sc-truck      .stat-icon { background: rgba(255,149,0,0.12);   }
+    .sc-truck      .stat-name, .sc-truck .stat-count { color: var(--c-truck);      }
+
+    /* Session summary */
+    .session-box {
+      background: rgba(255,255,255,0.02);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .session-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.8rem;
+    }
+
+    .session-label { color: var(--text-muted); }
+    .session-value { color: var(--text-primary); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+    /* Number pop animation */
+    @keyframes numPop {
+      0%   { transform: scale(1);    }
+      40%  { transform: scale(1.18); }
+      100% { transform: scale(1);    }
+    }
+
+    .pop { animation: numPop 0.25s ease-out; }
+
+    /* Utility */
+    .hidden { display: none !important; }
+
+    hr.divider { border: none; border-top: 1px solid var(--border); }
+
+    /* ══════════════════════════════════════════
+       FOOTER
+    ══════════════════════════════════════════ */
+    footer {
+      position: relative; z-index: 1;
+      text-align: center;
+      padding: 18px;
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      border-top: 1px solid var(--border);
+    }
+
+    /* ══════════════════════════════════════════
+       RESPONSIVE
+    ══════════════════════════════════════════ */
+    @media (max-width: 1100px) {
+      main { grid-template-columns: 260px 1fr; }
+      .right-col { display: none; }
+    }
+
+    @media (max-width: 720px) {
+      main { grid-template-columns: 1fr; }
+      .left-col { display: none; }
+    }
+  </style>
+</head>
+<body>
+
+<!-- ════════════════════════════════════════
+     HEADER
+════════════════════════════════════════ -->
+<header>
+  <div class="logo">
+    <h1>VEHICLE DETECT</h1>
+    <span>Real-Time Detection &amp; Speed Analysis · YOLOv8</span>
+  </div>
+  <div class="header-right">
+    <div class="pill pill-cyan" id="status-pill">
+      <span class="pill-dot inactive" id="status-dot"></span>
+      <span id="status-text">Idle</span>
+    </div>
+  </div>
+</header>
+
+<!-- ════════════════════════════════════════
+     MAIN 3-COLUMN LAYOUT
+════════════════════════════════════════ -->
+<main>
+
+  <!-- ── LEFT SIDEBAR ─────────────────────── -->
+  <aside class="left-col">
+
+    <!-- Upload -->
+    <div class="card">
+      <p class="card-title">Video Source</p>
+      <form action="/upload" method="post" enctype="multipart/form-data" id="upload-form">
+        <input type="file" name="file" id="file-input" accept="video/*" />
+        <div class="upload-zone" onclick="document.getElementById('file-input').click()">
+          <div class="upload-icon">🎬</div>
+          <p id="upload-label"><span class="hl">Click to upload</span> your traffic video<br />
+          <small style="color:var(--text-muted)">or use the default sample · MP4</small></p>
+        </div>
+      </form>
+
+      <hr class="divider" />
+
+      <!-- Controls -->
+      <div class="btn-group">
+        <button class="btn btn-primary" id="start-btn" onclick="startStream()">
+          ▶ &nbsp;Start Processing
+        </button>
+        <button class="btn btn-stop hidden" id="stop-btn" onclick="stopStream()">
+          ■ &nbsp;Stop Feed
+        </button>
+        <a href="/download" class="btn btn-ghost hidden" id="dl-btn">
+          📥 &nbsp;Download Output
+        </a>
+      </div>
+    </div>
+
+    <!-- Class Legend -->
+    <div class="card">
+      <p class="card-title">Detection Classes</p>
+      <div class="legend">
+        <div class="legend-row">
+          <div class="legend-name"><span class="dot" style="background:var(--c-bicycle);"></span> Bicycle</div>
+          <span class="legend-id">Class 1</span>
+        </div>
+        <div class="legend-row">
+          <div class="legend-name"><span class="dot" style="background:var(--c-car);"></span> Car</div>
+          <span class="legend-id">Class 2</span>
+        </div>
+        <div class="legend-row">
+          <div class="legend-name"><span class="dot" style="background:var(--c-motorcycle);"></span> Motorcycle</div>
+          <span class="legend-id">Class 3</span>
+        </div>
+        <div class="legend-row">
+          <div class="legend-name"><span class="dot" style="background:var(--c-bus);"></span> Bus</div>
+          <span class="legend-id">Class 5</span>
+        </div>
+        <div class="legend-row">
+          <div class="legend-name"><span class="dot" style="background:var(--c-truck);"></span> Truck</div>
+          <span class="legend-id">Class 7</span>
+        </div>
+      </div>
+    </div>
+
+  </aside>
+
+  <!-- ── CENTER: VIDEO ─────────────────────── -->
+  <section class="center-col">
+
+    <div class="screen-wrap" id="screen-wrap">
+      <!-- Stream status badge -->
+      <div class="stream-badge" id="stream-badge">
+        <span class="pill-dot" id="badge-dot"></span>
+        Live · YOLOv8 Active
+      </div>
+
+      <!-- Live video feed -->
+      <img id="video-stream" alt="Live Detection Feed" />
+
+      <!-- Placeholder (shown when idle) -->
+      <div class="placeholder" id="placeholder">
+        <div class="placeholder-icon">📡</div>
+        <h3>No Active Stream</h3>
+        <p>Upload a traffic video using the left panel,<br />
+           then press <strong>Start Processing</strong> to begin<br />
+           real-time detection and speed analysis.</p>
+      </div>
+    </div>
+
+    <!-- Tip bar -->
+    <div class="tip-bar">
+      <span>💡</span>
+      <span>Speed is estimated from bounding-box centroid displacement across frames.
+        For best accuracy, adjust the <code>PIXELS_PER_METER</code> constant in
+        <code>app.py</code> to match your camera's real-world scale.</span>
+    </div>
+
+  </section>
+
+  <!-- ── RIGHT SIDEBAR: LIVE STATS ────────── -->
+  <aside class="right-col">
+
+    <div class="card">
+      <p class="card-title">Live Statistics</p>
+
+      <div class="stat-cards">
+
+        <div class="stat-card sc-bicycle">
+          <div class="stat-icon">🚲</div>
+          <div class="stat-info">
+            <span class="stat-name">BICYCLE</span>
+            <div class="stat-values">
+              <span class="stat-count" id="count-Bicycle">0</span>
+              <span class="stat-speed" id="speed-Bicycle">— km/h avg</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="stat-card sc-car">
+          <div class="stat-icon">🚗</div>
+          <div class="stat-info">
+            <span class="stat-name">CAR</span>
+            <div class="stat-values">
+              <span class="stat-count" id="count-Car">0</span>
+              <span class="stat-speed" id="speed-Car">— km/h avg</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="stat-card sc-motorcycle">
+          <div class="stat-icon">🏍️</div>
+          <div class="stat-info">
+            <span class="stat-name">MOTORCYCLE</span>
+            <div class="stat-values">
+              <span class="stat-count" id="count-Motorcycle">0</span>
+              <span class="stat-speed" id="speed-Motorcycle">— km/h avg</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="stat-card sc-bus">
+          <div class="stat-icon">🚌</div>
+          <div class="stat-info">
+            <span class="stat-name">BUS</span>
+            <div class="stat-values">
+              <span class="stat-count" id="count-Bus">0</span>
+              <span class="stat-speed" id="speed-Bus">— km/h avg</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="stat-card sc-truck">
+          <div class="stat-icon">🚛</div>
+          <div class="stat-info">
+            <span class="stat-name">TRUCK</span>
+            <div class="stat-values">
+              <span class="stat-count" id="count-Truck">0</span>
+              <span class="stat-speed" id="speed-Truck">— km/h avg</span>
+            </div>
+          </div>
+        </div>
+
+      </div>
+
+      <hr class="divider" />
+
+      <!-- Session summary -->
+      <div class="session-box">
+        <div class="session-row">
+          <span class="session-label">Total Detected</span>
+          <span class="session-value" id="total-count">0</span>
+        </div>
+        <div class="session-row">
+          <span class="session-label">Stream Status</span>
+          <span class="session-value" id="session-status">Idle</span>
+        </div>
+        <div class="session-row">
+          <span class="session-label">Engine</span>
+          <span class="session-value" style="color:var(--cyan)">YOLOv8n</span>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- Recent Plates -->
+    <div class="card" style="margin-top: -8px;">
+      <p class="card-title" style="font-size: 0.9rem;">Recent License Plates</p>
+      <div id="plates-list" style="display: flex; flex-direction: column; gap: 8px;">
+        <div style="font-size: 0.8rem; color: var(--text-muted); text-align: center; padding: 10px 0;">Waiting for detections...</div>
+      </div>
+    </div>
+
+  </aside>
+
+</main>
+
+<footer>
+  Vehicle Detection · YOLOv8 &amp; Flask · College Assignment Project &copy; 2026
+</footer>
+
+<!-- ════════════════════════════════════════
+     JAVASCRIPT
+════════════════════════════════════════ -->
+<script>
+  // ── State ─────────────────────────────────
+  let streaming   = false;
+  let statsTimer  = null;
+  let prevCounts  = {};
+
+  // ── Auto-detect upload redirect ───────────
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('uploaded') === 'true') {
+    document.getElementById('upload-label').innerHTML =
+      '<span class="hl" style="color:var(--cyan)">✔ Video uploaded</span><br />Ready to start processing';
+  }
+
+  // Auto-submit on file select
+  document.getElementById('file-input').addEventListener('change', () => {
+    document.getElementById('upload-label').innerHTML =
+      '<span class="hl">Uploading…</span>';
+    document.getElementById('upload-form').submit();
+  });
+
+  // ── Start stream ──────────────────────────
+  function startStream() {
+    streaming = true;
+
+    const img        = document.getElementById('video-stream');
+    const placeholder= document.getElementById('placeholder');
+    const wrap       = document.getElementById('screen-wrap');
+    const badge      = document.getElementById('stream-badge');
+    const dot        = document.getElementById('status-dot');
+    const statusTxt  = document.getElementById('status-text');
+    const sessionSt  = document.getElementById('session-status');
+
+    placeholder.classList.add('hidden');
+    img.style.display = 'block';
+    img.src = '/video_feed?t=' + Date.now();
+    wrap.classList.add('streaming');
+    badge.classList.add('visible');
+
+    dot.classList.remove('inactive');
+    statusTxt.textContent = 'Live';
+    sessionSt.textContent = 'Streaming';
+
+    document.getElementById('start-btn').classList.add('hidden');
+    document.getElementById('stop-btn').classList.remove('hidden');
+    document.getElementById('dl-btn').classList.add('hidden');
+
+    // Poll /stats every 1 s
+    statsTimer = setInterval(fetchStats, 1000);
+
+    img.onerror = () => stopStream();
+  }
+
+  // ── Stop stream ───────────────────────────
+  function stopStream() {
+    streaming = false;
+    clearInterval(statsTimer);
+
+    const img       = document.getElementById('video-stream');
+    const placeholder= document.getElementById('placeholder');
+    const wrap      = document.getElementById('screen-wrap');
+    const badge     = document.getElementById('stream-badge');
+    const dot       = document.getElementById('status-dot');
+    const statusTxt = document.getElementById('status-text');
+    const sessionSt = document.getElementById('session-status');
+
+    img.src = '';
+    img.style.display = 'none';
+    placeholder.classList.remove('hidden');
+    wrap.classList.remove('streaming');
+    badge.classList.remove('visible');
+
+    dot.classList.add('inactive');
+    statusTxt.textContent = 'Idle';
+    sessionSt.textContent = 'Stopped';
+
+    document.getElementById('start-btn').classList.remove('hidden');
+    document.getElementById('stop-btn').classList.add('hidden');
+    document.getElementById('dl-btn').classList.remove('hidden');
+  }
+
+  // ── Fetch & render live stats ─────────────
+  async function fetchStats() {
+    try {
+      const res  = await fetch('/stats');
+      const data = await res.json();
+
+      const classes = ['Bicycle', 'Car', 'Motorcycle', 'Bus', 'Truck'];
+      let total = 0;
+
+      classes.forEach(name => {
+        const count = data.counts[name] ?? 0;
+        const speed = data.speeds[name] ?? 0;
+
+        total += count;
+
+        // Animate count change
+        const cel = document.getElementById('count-' + name);
+        if (cel && cel.textContent !== String(count)) {
+          cel.textContent = count;
+          cel.classList.remove('pop');
+          void cel.offsetWidth; // force reflow
+          cel.classList.add('pop');
+        }
+
+        // Speed label
+        const sel = document.getElementById('speed-' + name);
+        if (sel) {
+          sel.textContent = speed > 0
+            ? speed.toFixed(1) + ' km/h avg'
+            : '— km/h avg';
+          sel.style.color = speed > 0 ? '#67e8f9' : '';
+        }
+      });
+
+      const tc = document.getElementById('total-count');
+      if (tc) tc.textContent = total;
+
+      // Update License Plates
+      const platesList = document.getElementById('plates-list');
+      if (platesList && data.plates) {
+        if (data.plates.length > 0) {
+          platesList.innerHTML = '';
+          data.plates.forEach(p => {
+            const row = document.createElement('div');
+            row.style.cssText = "display: flex; justify-content: space-between; align-items: center; background: rgba(255,255,255,0.03); padding: 8px 12px; border-radius: var(--radius-sm); border: 1px solid rgba(255,255,255,0.05); font-size: 0.8rem;";
+            row.innerHTML = `
+              <div style="display: flex; flex-direction: column; gap: 3px;">
+                <strong style="color: var(--cyan); letter-spacing: 1px; font-family: monospace; font-size: 0.9rem;">${p.text}</strong>
+                <span style="color: var(--text-muted); font-size: 0.7rem;">${p.class} #${p.id}</span>
+              </div>
+              <span style="font-weight: 600; color: var(--text-primary);">${p.speed} <small style="color:var(--text-muted);font-weight:400;">km/h</small></span>
+            `;
+            platesList.appendChild(row);
+          });
+        }
+      }
+
+    } catch (_) { /* server may have ended the stream */ }
+  }
+</script>
+
+</body>
+</html>
